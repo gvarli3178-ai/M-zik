@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Cep Çalar">
+<title>Cep Çalar</title>
+<meta name="claude:search" content="Telefondan veya Drive'dan eklenen kendi MP3 dosyalarını çalan müzik çalar. Çalma listesi oluşturulur, karışık ve tekrar modu vardır, kilit ekranı kontrolleri sunar. Koyu temalı.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* tek sütun: liste sekmeleri, şarkılar, altta sabit oynatıcı */
+:root{--bg:#10151c;--card:#1a222d;--line:#2b3644;--fg:#eef2f6;--mut:#93a1b1;--acc:#ffc857;--on:#1c1503;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding-block:20px 260px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:26px;margin:0 0 4px}p{color:var(--mut);margin:0 0 14px}
+button,select,input[type=text],.add{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}*{box-sizing:border-box}
+.tabs button{flex:1}.tabs [aria-pressed=true],#favs[aria-pressed=true]{background:var(--acc);color:var(--on)}
+.add{display:block;text-align:center;background:var(--acc);color:var(--on);font-weight:700;border:0}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:flex;gap:8px;margin-top:12px}.row>select,.row>input{flex:1;min-width:0}
+ul{list-style:none;padding:0;margin:12px 0}
+li{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line)}
+li .n{flex:1;min-width:0;text-align:left;background:none;border:0;overflow-wrap:anywhere;padding:14px 4px}
+li.on .n{color:var(--acc);font-weight:700}
+li select{width:46px;padding:8px 4px}
+footer{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:12px max(16px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+#now{text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+audio{width:100%;margin:8px 0}
+.ctl{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}.ctl button{padding:10px 2px;font-size:14px}
+.ctl button[aria-pressed=true],#play{background:var(--acc);color:var(--on);border-color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+<h1>Cep Çalar</h1>
+<div class="row tabs"><button id="tabr" aria-pressed="true">Radyo</button><button id="tabm" aria-pressed="false">Müziklerim</button></div>
+<section id="radio">
+<div class="row"><input id="q" type="text" placeholder="Radyo ara" aria-label="Radyo ara"></div>
+<div class="row"><select id="tag" aria-label="Tür"><option value="">Tüm türler</option></select><button id="favs" aria-pressed="false">★ Favoriler</button></div>
+<p id="rmsg" role="status" style="margin-top:8px">Radyolar yükleniyor…</p>
+<ul id="stations"></ul>
+<button id="retry" hidden>Tekrar dene</button>
+</section>
+<section id="mp3" hidden>
+<label class="add">+ Müzik ekle<input id="file" type="file" accept="audio/*,.mp3" multiple></label>
+<p id="msg" role="status" style="margin-top:8px"></p>
+<div class="row"><select id="lists" aria-label="Çalma listesi"></select><button id="dellist">Listeyi sil</button></div>
+<div class="row"><input id="newname" type="text" placeholder="Yeni liste adı" aria-label="Yeni liste adı"><button id="newlist">Oluştur</button></div>
+<ul id="songs"></ul>
+</section>
+</main>
+<footer>
+<div id="now">Henüz şarkı seçilmedi</div>
+<audio id="au" controls></audio>
+<div class="row" style="margin:0 0 8px"><select id="sleep" aria-label="Uyku zamanlayıcısı"><option value="0">Uyku zamanlayıcısı kapalı</option><option value="15">15 dakika sonra dur</option><option value="30">30 dakika sonra dur</option><option value="60">60 dakika sonra dur</option><option value="90">90 dakika sonra dur</option></select></div>
+<div class="ctl"><button id="shuf" aria-pressed="false">Karışık</button><button id="prev">Önceki</button><button id="play">Çal</button><button id="next">Sonraki</button><button id="rep" aria-pressed="false">Tekrarla</button></div>
+</footer>
+<script>
+const $=id=>document.getElementById(id), au=$('au');
+let db=null, songs=[], lists=[], view='all', queue=[], cur=null, url=null, shuf=false, rep=false;
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=(s,m='readonly')=>db.transaction(s,m).objectStore(s);
+async function save(s,v){try{if(db)await req(store(s,'readwrite').put(v))}catch(e){$('msg').textContent='Telefona kaydedilemedi (yer dolmuş olabilir). Sayfa kapanınca kaybolur.'}}
+async function drop(s,id){try{if(db)await req(store(s,'readwrite').delete(id))}catch(e){}}
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const visible=()=>view==='all'?songs:(lists.find(l=>l.id===view)?.ids||[]).map(i=>songs.find(s=>s.id===i)).filter(Boolean);
+function btn(t,f,label){const b=document.createElement('button');b.textContent=t;b.onclick=f;if(label)b.setAttribute('aria-label',label);return b}
+function render(){
+  $('lists').replaceChildren(new Option('Tüm şarkılar','all'),...lists.map(l=>new Option(l.name,l.id)));
+  $('lists').value=view;$('dellist').hidden=view==='all';
+  const v=visible();
+  $('songs').replaceChildren(...v.map(s=>{
+    const li=document.createElement('li');if(s.id===cur)li.className='on';
+    const n=btn(s.name,()=>{queue=visible().map(x=>x.id);start(s.id)});n.className='n';li.append(n);
+    if(view==='all'&&lists.length){
+      const sel=document.createElement('select');sel.setAttribute('aria-label','Listeye ekle');
+      sel.append(new Option('＋',''),...lists.map(l=>new Option(l.name,l.id)));
+      sel.onchange=()=>{const l=lists.find(x=>x.id===sel.value);if(l&&!l.ids.includes(s.id)){l.ids.push(s.id);save('lists',l);$('msg').textContent='“'+l.name+'” listesine eklendi.'}sel.value=''};
+      li.append(sel);
+    }
+    let sure=false;
+    const x=btn('✕',()=>{
+      if(view!=='all'){const l=lists.find(a=>a.id===view);l.ids=l.ids.filter(i=>i!==s.id);save('lists',l)}
+      else{if(!sure){sure=true;x.textContent='Sil?';return}
+        songs=songs.filter(a=>a.id!==s.id);drop('songs',s.id)}
+      render()},view==='all'?'Şarkıyı sil':'Listeden çıkar');
+    li.append(x);return li}));
+  if(!v.length){const li=document.createElement('li');li.style.cssText='border:0;padding:20px 0;color:var(--mut)';li.textContent=view==='all'?'Henüz şarkı yok. “Müzik ekle”ye dokun.':'Liste boş. “Tüm şarkılar”da ＋ ile ekle.';$('songs').append(li)}
+}
+function start(id){
+  const s=songs.find(x=>x.id===id);if(!s)return;
+  cur=id;station=null;renderRadio();if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(s.blob);au.src=url;
+  au.play().catch(()=>$('msg').textContent='Çalınamadı. Çal düğmesine dokun veya başka dosya dene.');
+  $('now').textContent=s.name;
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.name,artist:'Cep Çalar'});
+  render();
+}
+function step(d,auto){
+  let q=queue.filter(i=>songs.some(s=>s.id===i));
+  if(!q.length)q=queue=visible().map(s=>s.id);
+  if(!q.length)return;
+  let i=q.indexOf(cur), n;
+  if(shuf&&q.length>1){do n=Math.floor(Math.random()*q.length);while(n===i)}
+  else{n=i+d;if(auto&&n>=q.length&&!rep)return;n=(n+q.length)%q.length}
+  start(q[n]);
+}
+const toggle=()=>station?(au.paused?playStation(station):au.pause()):cur?(au.paused?au.play():au.pause()):step(1);
+$('play').onclick=toggle;$('next').onclick=()=>nav(1);$('prev').onclick=()=>nav(-1);
+au.onended=()=>{if(!station)step(1,true)};
+au.onplay=()=>$('play').textContent='Durdur';au.onpause=()=>$('play').textContent='Çal';
+$('shuf').onclick=e=>e.target.setAttribute('aria-pressed',shuf=!shuf);
+$('rep').onclick=e=>e.target.setAttribute('aria-pressed',rep=!rep);
+if('mediaSession'in navigator){const m=navigator.mediaSession;
+  for(const [a,f] of [['play',()=>au.play()],['pause',()=>au.pause()],['nexttrack',()=>nav(1)],['previoustrack',()=>nav(-1)]])try{m.setActionHandler(a,f)}catch(e){}}
+$('file').onchange=async e=>{
+  const files=[...e.target.files];$('msg').textContent='Ekleniyor…';
+  let added=0,failed=0;
+  for(const f of files){
+    try{const blob=new Blob([await f.arrayBuffer()],{type:f.type||'audio/mpeg'});
+      const s={id:uid(),name:f.name.replace(/\.[^.]+$/,''),blob};songs.push(s);$('msg').textContent='Ekleniyor…';await save('songs',s);added++}
+    catch(err){failed++}
+  }
+  if($('msg').textContent==='Ekleniyor…'||failed)$('msg').textContent=added+' şarkı eklendi.'+(failed?' '+failed+' dosya okunamadı. Önce Drive’dan indirip tekrar dene.':'');
+  e.target.value='';view='all';render();
+};
+$('lists').onchange=e=>{view=e.target.value;render()};
+$('newlist').onclick=()=>{const name=$('newname').value.trim();if(!name){$('newname').focus();return}
+  const l={id:uid(),name,ids:[]};lists.push(l);save('lists',l);$('newname').value='';$('msg').textContent='Liste oluşturuldu. Şarkıların yanındaki ＋ ile ekle.';render()};
+$('dellist').onclick=e=>{const b=e.target;if(b.textContent!=='Emin misin?'){b.textContent='Emin misin?';setTimeout(()=>b.textContent='Listeyi sil',3000);return}
+  drop('lists',view);lists=lists.filter(l=>l.id!==view);view='all';b.textContent='Listeyi sil';render()};
+render();
+(async()=>{try{
+  const o=indexedDB.open('cepcalar',1);
+  o.onupgradeneeded=()=>{o.result.createObjectStore('songs',{keyPath:'id'});o.result.createObjectStore('lists',{keyPath:'id'})};
+  db=await req(o);
+  songs=songs.concat((await req(store('songs').getAll())).filter(x=>x.blob));lists=lists.concat(await req(store('lists').getAll()));
+  navigator.storage?.persist?.().catch(()=>{});render();
+}catch(e){$('msg').textContent='Bu tarayıcı kayda izin vermiyor. Şarkılar sayfa kapanınca silinir.'}})();
+
+const API=['de1','de2','fi1'].map(h=>'https://'+h+'.api.radio-browser.info/json/stations/search?countrycode=TR&hidebroken=true&is_https=true&order=clickcount&reverse=true&limit=2000');
+let all=[],station=null,onlyFav=false,fav=[];
+try{fav=JSON.parse(localStorage.getItem('cepfav'))||[]}catch(e){}
+function shown(){
+  const q=$('q').value.trim().toLocaleLowerCase('tr'),t=$('tag').value;
+  return (onlyFav?fav:all).filter(s=>s.name.toLocaleLowerCase('tr').includes(q)&&(!t||s.tags.includes(t)));
+}
+function renderRadio(){
+  const v=shown();
+  $('stations').replaceChildren(...v.slice(0,200).map(s=>{
+    const li=document.createElement('li');if(station&&station.id===s.id)li.className='on';
+    const n=btn(s.name,()=>playStation(s));n.className='n';
+    const is=fav.some(f=>f.id===s.id);
+    const f=btn(is?'★':'☆',()=>{fav=is?fav.filter(x=>x.id!==s.id):fav.concat(s);try{localStorage.setItem('cepfav',JSON.stringify(fav))}catch(e){}renderRadio()},is?'Favoriden çıkar':'Favoriye ekle');
+    li.append(n,f);return li}));
+  if(all.length||onlyFav)$('rmsg').textContent=v.length?v.length+' radyo'+(v.length>200?', ilk 200 gösteriliyor. Aramayı daralt.':''):'Radyo bulunamadı.';
+}
+function playStation(s){
+  station=s;cur=null;au.src=s.url;
+  au.play().catch(()=>$('rmsg').textContent=s.name+' açılamadı. Başka bir radyo dene.');
+  $('now').textContent=s.name;
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.name,artist:'Canlı radyo'});
+  render();renderRadio();
+}
+function nav(d){
+  if(!station)return step(d);
+  const v=shown();if(!v.length)return;
+  const i=v.findIndex(s=>s.id===station.id);
+  playStation(v[i<0?0:(i+d+v.length)%v.length]);
+}
+au.onerror=()=>{if(station)$('rmsg').textContent=station.name+' şu an yayın vermiyor.'};
+async function load(){
+  $('retry').hidden=true;$('rmsg').textContent='Radyolar yükleniyor…';
+  for(const u of API){try{
+    const res=await fetch(u);if(!res.ok)continue;
+    const seen=new Set();
+    all=(await res.json()).map(x=>({id:x.stationuuid,name:x.name.trim(),url:x.url_resolved||x.url,tags:(x.tags||'').toLowerCase().split(',').map(t=>t.trim()).filter(Boolean)}))
+      .filter(s=>s.name&&s.url.startsWith('https:')&&!seen.has(s.url)&&seen.add(s.url));
+    if(!all.length)continue;
+    const count={};all.forEach(s=>s.tags.forEach(t=>count[t]=(count[t]||0)+1));
+    $('tag').replaceChildren(new Option('Tüm türler',''),...Object.keys(count).sort((a,b)=>count[b]-count[a]).slice(0,30).map(t=>new Option(t,t)));
+    renderRadio();return;
+  }catch(e){}}
+  $('rmsg').textContent='Radyo listesi alınamadı. İnterneti kontrol et.';$('retry').hidden=false;renderRadio();
+}
+$('retry').onclick=load;$('q').oninput=renderRadio;$('tag').onchange=renderRadio;
+$('favs').onclick=()=>{onlyFav=!onlyFav;$('favs').setAttribute('aria-pressed',onlyFav);renderRadio()};
+function tab(r){$('radio').hidden=!r;$('mp3').hidden=r;$('tabr').setAttribute('aria-pressed',r);$('tabm').setAttribute('aria-pressed',!r)}
+$('tabr').onclick=()=>tab(true);$('tabm').onclick=()=>tab(false);
+let until=0,timer;
+const check=()=>{if(until&&Date.now()>=until){until=0;au.pause();$('sleep').value='0'}};
+$('sleep').onchange=e=>{clearTimeout(timer);const m=+e.target.value;until=m?Date.now()+m*60000:0;if(m)timer=setTimeout(check,m*60000)};
+au.ontimeupdate=check;
+load();
+</script>
+</body>
+</html>
+
